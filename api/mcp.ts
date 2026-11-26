@@ -7,7 +7,7 @@ const VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Zephyr", "Leda", "
 const MODEL = process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-tts";
 
 function createServer() {
-  const server = new McpServer({ name: "ogai-mcp", version: "1.0.0" });
+  const server = new McpServer({ name: "ogai-mcp", version: "1.1.0" });
   server.tool("ogai_get_voices", "List voices available in OgAI Gemini TTS.", {}, async () => ({
     content: [{ type: "text", text: JSON.stringify({ model: MODEL, voices: VOICES }, null, 2) }]
   }));
@@ -23,27 +23,24 @@ function createServer() {
     async ({ text, voice, style }) => {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) throw new Error("GEMINI_API_KEY is not configured on the server.");
-      const prompt = style ? `${style}\n\n${text}` : text;
+      const textContent: Record<string, unknown> = { type: "text", text };
+      if (style) textContent.annotations = [{ type: "speech_metadata", style }];
+
       const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
           model: MODEL,
-          input: prompt,
-          response_format: { type: "audio", audio: { voice } }
+          input: [{ type: "user_input", content: [textContent] }],
+          response_format: { type: "audio" },
+          generation_config: { speech_config: [{ voice }] }
         })
       });
-      if (!response.ok) {
-        const detail = await response.text();
-        throw new Error(`Gemini TTS error (${response.status}): ${detail.slice(0, 1200)}`);
-      }
       const data = await response.json() as any;
-      const audio = data.output?.find((item: any) => item.type === "audio" || item.audio)?.audio
-        ?? data.output_audio
-        ?? data.audio;
-      if (!audio) throw new Error("Gemini response did not contain audio output.");
-      const audioBytes = typeof audio === "string" ? Buffer.from(audio, "base64") : Buffer.from(audio.data || "", "base64");
-      if (!audioBytes.length) throw new Error("Gemini returned empty audio.");
+      if (!response.ok) throw new Error(data?.error?.message || `Gemini TTS error (${response.status})`);
+      const audio = data?.output_audio?.data;
+      if (typeof audio !== "string" || !audio.length) throw new Error("Gemini response did not contain audio output.");
+      const audioBytes = Buffer.from(audio, "base64");
       return {
         content: [
           { type: "text", text: JSON.stringify({ model: MODEL, voice, format: "audio/wav", bytes: audioBytes.length }) },
@@ -62,9 +59,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   }
   const secret = process.env.MCP_SHARED_SECRET;
   if (!secret) return res.status(500).json({ error: "MCP_SHARED_SECRET is not configured." });
-  if (req.headers.authorization !== `Bearer ${secret}`) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
+  if (req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({ error: "Unauthorized" });
 
   const server = createServer();
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
